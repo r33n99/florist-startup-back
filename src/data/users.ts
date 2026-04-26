@@ -6,7 +6,7 @@ export const SEEDED_USERS: User[] = [
     username: 'owner',
     password: 'owner123',
     role: 'admin',
-    displayName: 'Владелец магазина',
+    displayName: 'Администратор',
   },
   {
     id: 'user-florist',

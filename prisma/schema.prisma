@@ -1,0 +1,91 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  admin
+  user
+}
+
+enum MiscProductCategory {
+  card
+  soil
+  houseplant
+  gift
+  packaging
+}
+
+model User {
+  id          String @id
+  username    String @unique
+  password    String
+  role        UserRole
+  displayName String
+
+  sessions        Session[]
+  bouquetHistory  BouquetHistoryEntry[]
+  miscHistory     MiscHistoryEntry[]
+}
+
+model Session {
+  token     String   @id
+  userId    String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Flower {
+  id        String  @id
+  name      String
+  unitCost  Int
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
+}
+
+model MiscProduct {
+  id        String              @id
+  name      String
+  unitCost  Int
+  category  MiscProductCategory
+  active    Boolean             @default(true)
+  sortOrder Int                 @default(0)
+}
+
+model BouquetHistoryEntry {
+  id           String   @id
+  userId       String
+  orderGroupId String?
+  name         String
+  createdAt    DateTime @default(now())
+  input        Json
+  subtotal     Int
+  total        Int
+  qrDataUrl    String
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([orderGroupId])
+}
+
+model MiscHistoryEntry {
+  id           String   @id
+  userId       String
+  orderGroupId String?
+  name         String
+  createdAt    DateTime @default(now())
+  lines        Json
+  subtotal     Int
+  total        Int
+  breakdown    Json
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([orderGroupId])
+}

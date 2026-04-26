@@ -4,17 +4,19 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import QRCode from 'qrcode'
 import { z } from 'zod'
 import {
+  loadFlowers,
   loadBouquetHistory,
+  loadMiscProducts,
   loadMiscHistory,
   loadSessionTokens,
   loadUsers,
   saveBouquetHistory,
+  saveFlowers,
+  saveMiscProducts,
   saveMiscHistory,
   saveSessionTokens,
   saveUsers,
 } from './core/storage'
-import { FLOWERS } from './data/flowers'
-import { MISC_PRODUCTS } from './data/misc-products'
 import { SEEDED_USERS } from './data/users'
 import type {
   BouquetCalculationInput,
@@ -102,6 +104,21 @@ const ensureSeededUsers = async () => {
   }
 }
 
+const ensureSeededCatalog = async () => {
+  const [flowers, miscProducts] = await Promise.all([
+    loadFlowers(),
+    loadMiscProducts(),
+  ])
+
+  if (flowers.length === 0) {
+    await saveFlowers()
+  }
+
+  if (miscProducts.length === 0) {
+    await saveMiscProducts()
+  }
+}
+
 const authMiddleware = async (req: Request, res: Response, next: NextFunction) => {
   const authorization = req.headers.authorization
   if (!authorization?.startsWith('Bearer ')) {
@@ -127,9 +144,10 @@ const authMiddleware = async (req: Request, res: Response, next: NextFunction) =
   next()
 }
 
-const calculateBouquetTotals = (input: BouquetCalculationInput): BouquetCalculationResult => {
+const calculateBouquetTotals = async (input: BouquetCalculationInput): Promise<BouquetCalculationResult> => {
+  const flowers = await loadFlowers()
   const breakdown = input.lines.map((line) => {
-    const flower = FLOWERS.find((item) => item.id === line.itemId)
+    const flower = flowers.find((item) => item.id === line.itemId)
     if (!flower) {
       throw new Error(`Flower ${line.itemId} is not found`)
     }
@@ -156,9 +174,10 @@ const calculateBouquetTotals = (input: BouquetCalculationInput): BouquetCalculat
   }
 }
 
-const calculateMiscTotals = (lines: MixedCalculationInput['miscLines']) => {
+const calculateMiscTotals = async (lines: MixedCalculationInput['miscLines']) => {
+  const products = await loadMiscProducts()
   const breakdown = lines.map((line) => {
-    const product = MISC_PRODUCTS.find((item) => item.id === line.itemId)
+    const product = products.find((item) => item.id === line.itemId)
     if (!product) {
       throw new Error(`Misc product ${line.itemId} is not found`)
     }
@@ -180,9 +199,11 @@ const calculateMiscTotals = (lines: MixedCalculationInput['miscLines']) => {
   }
 }
 
-const calculateMixedTotals = (input: MixedCalculationInput): MixedCalculationResult => {
-  const bouquet = input.bouquet ? calculateBouquetTotals(input.bouquet) : null
-  const misc = calculateMiscTotals(input.miscLines)
+const calculateMixedTotals = async (input: MixedCalculationInput): Promise<MixedCalculationResult> => {
+  const [bouquet, misc] = await Promise.all([
+    input.bouquet ? calculateBouquetTotals(input.bouquet) : Promise.resolve(null),
+    calculateMiscTotals(input.miscLines),
+  ])
 
   return {
     bouquet,
@@ -231,15 +252,15 @@ app.post('/auth/logout', authMiddleware, async (req: Request, res: Response) => 
   res.status(204).send()
 })
 
-app.get('/flowers', authMiddleware, (_req: Request, res: Response) => {
-  res.json(FLOWERS)
+app.get('/flowers', authMiddleware, async (_req: Request, res: Response) => {
+  res.json(await loadFlowers())
 })
 
-app.get('/misc-products', authMiddleware, (_req: Request, res: Response) => {
-  res.json(MISC_PRODUCTS)
+app.get('/misc-products', authMiddleware, async (_req: Request, res: Response) => {
+  res.json(await loadMiscProducts())
 })
 
-app.post('/calculate/mixed', authMiddleware, (req: Request, res: Response) => {
+app.post('/calculate/mixed', authMiddleware, async (req: Request, res: Response) => {
   const parsed = mixedCalculationSchema.safeParse(req.body)
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.flatten() })
@@ -247,7 +268,7 @@ app.post('/calculate/mixed', authMiddleware, (req: Request, res: Response) => {
   }
 
   try {
-    const result = calculateMixedTotals(parsed.data)
+    const result = await calculateMixedTotals(parsed.data)
     res.json(result)
   } catch (error) {
     res.status(400).json({
@@ -278,7 +299,7 @@ app.post('/history/bouquets', authMiddleware, async (req: Request, res: Response
       packagingCost: parsed.data.packagingCost,
       laborCost: parsed.data.laborCost,
     }
-    const result = calculateBouquetTotals(input)
+    const result = await calculateBouquetTotals(input)
 
     const recipeId = randomUUID()
     const recipeName = parsed.data.name ?? formatCreatedAt(createdAt)
@@ -331,7 +352,7 @@ app.post('/history/misc', authMiddleware, async (req: Request, res: Response) =>
   try {
     const createdAt = new Date().toISOString()
     const user = (req as AuthenticatedRequest).user
-    const misc = calculateMiscTotals(parsed.data.lines)
+    const misc = await calculateMiscTotals(parsed.data.lines)
 
     const nextEntry: MiscHistoryEntry = {
       id: randomUUID(),
@@ -359,6 +380,7 @@ app.post('/history/misc', authMiddleware, async (req: Request, res: Response) =>
 
 const bootstrap = async () => {
   await ensureSeededUsers()
+  await ensureSeededCatalog()
   const persistedSessions = await loadSessionTokens()
   for (const [sessionToken, userId] of persistedSessions) {
     tokenStore.set(sessionToken, userId)

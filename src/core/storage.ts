@@ -1,68 +1,229 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import path from 'node:path'
-import type { BouquetHistoryEntry, MiscHistoryEntry, User } from '../types'
+import { FLOWERS } from '../data/flowers'
+import { MISC_PRODUCTS } from '../data/misc-products'
+import type {
+  BouquetCalculationInput,
+  BouquetHistoryEntry,
+  Flower,
+  MiscHistoryEntry,
+  MiscLine,
+  MiscProduct,
+  CalculationBreakdown,
+  User,
+} from '../types'
+import { prisma } from './db'
 
-const DATA_DIR = path.join(process.cwd(), 'data')
-const USERS_FILE = path.join(DATA_DIR, 'users.json')
-const BOUQUET_HISTORY_FILE = path.join(DATA_DIR, 'bouquet-history.json')
-const MISC_HISTORY_FILE = path.join(DATA_DIR, 'misc-history.json')
-const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json')
+const toIsoString = (value: Date) => value.toISOString()
 
-const ensureDataFile = async (filePath: string, defaultContent: string) => {
-  await mkdir(DATA_DIR, { recursive: true })
-  try {
-    await readFile(filePath, 'utf8')
-  } catch {
-    await writeFile(filePath, defaultContent, 'utf8')
-  }
-}
+const toBouquetHistoryEntry = (entry: {
+  id: string
+  userId: string
+  orderGroupId: string | null
+  name: string
+  createdAt: Date
+  input: unknown
+  subtotal: number
+  total: number
+  qrDataUrl: string
+}): BouquetHistoryEntry => ({
+  id: entry.id,
+  userId: entry.userId,
+  orderGroupId: entry.orderGroupId,
+  name: entry.name,
+  createdAt: toIsoString(entry.createdAt),
+  input: entry.input as BouquetCalculationInput,
+  subtotal: entry.subtotal,
+  total: entry.total,
+  qrDataUrl: entry.qrDataUrl,
+})
+
+const toMiscHistoryEntry = (entry: {
+  id: string
+  userId: string
+  orderGroupId: string | null
+  name: string
+  createdAt: Date
+  lines: unknown
+  subtotal: number
+  total: number
+  breakdown: unknown
+}): MiscHistoryEntry => ({
+  id: entry.id,
+  userId: entry.userId,
+  orderGroupId: entry.orderGroupId,
+  name: entry.name,
+  createdAt: toIsoString(entry.createdAt),
+  lines: entry.lines as MiscLine[],
+  subtotal: entry.subtotal,
+  total: entry.total,
+  breakdown: entry.breakdown as CalculationBreakdown[],
+})
 
 export const loadUsers = async (): Promise<User[]> => {
-  await ensureDataFile(USERS_FILE, '[]')
-  const raw = await readFile(USERS_FILE, 'utf8')
-  return JSON.parse(raw) as User[]
+  return prisma.user.findMany({ orderBy: { username: 'asc' } })
 }
 
 export const saveUsers = async (users: User[]): Promise<void> => {
-  await ensureDataFile(USERS_FILE, '[]')
-  await writeFile(USERS_FILE, JSON.stringify(users, null, 2), 'utf8')
+  await Promise.all(
+    users.map((user) =>
+      prisma.user.upsert({
+        where: { id: user.id },
+        update: {
+          username: user.username,
+          password: user.password,
+          role: user.role,
+          displayName: user.displayName,
+        },
+        create: user,
+      }),
+    ),
+  )
+}
+
+export const loadFlowers = async (): Promise<Flower[]> => {
+  const flowers = await prisma.flower.findMany({
+    where: { active: true },
+    orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+  })
+
+  return flowers.map(({ id, name, unitCost }) => ({ id, name, unitCost }))
+}
+
+export const saveFlowers = async (flowers: Flower[] = FLOWERS): Promise<void> => {
+  await Promise.all(
+    flowers.map((flower, index) =>
+      prisma.flower.upsert({
+        where: { id: flower.id },
+        update: {
+          name: flower.name,
+          unitCost: flower.unitCost,
+          active: true,
+          sortOrder: index,
+        },
+        create: {
+          ...flower,
+          active: true,
+          sortOrder: index,
+        },
+      }),
+    ),
+  )
+}
+
+export const loadMiscProducts = async (): Promise<MiscProduct[]> => {
+  const products = await prisma.miscProduct.findMany({
+    where: { active: true },
+    orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+  })
+
+  return products.map(({ id, name, unitCost, category }) => ({ id, name, unitCost, category }))
+}
+
+export const saveMiscProducts = async (products: MiscProduct[] = MISC_PRODUCTS): Promise<void> => {
+  await Promise.all(
+    products.map((product, index) =>
+      prisma.miscProduct.upsert({
+        where: { id: product.id },
+        update: {
+          name: product.name,
+          unitCost: product.unitCost,
+          category: product.category,
+          active: true,
+          sortOrder: index,
+        },
+        create: {
+          ...product,
+          active: true,
+          sortOrder: index,
+        },
+      }),
+    ),
+  )
 }
 
 export const loadBouquetHistory = async (): Promise<BouquetHistoryEntry[]> => {
-  await ensureDataFile(BOUQUET_HISTORY_FILE, '[]')
-  const raw = await readFile(BOUQUET_HISTORY_FILE, 'utf8')
-  return JSON.parse(raw) as BouquetHistoryEntry[]
+  const history = await prisma.bouquetHistoryEntry.findMany({
+    orderBy: { createdAt: 'desc' },
+  })
+
+  return history.map(toBouquetHistoryEntry)
 }
 
 export const saveBouquetHistory = async (entries: BouquetHistoryEntry[]): Promise<void> => {
-  await ensureDataFile(BOUQUET_HISTORY_FILE, '[]')
-  await writeFile(BOUQUET_HISTORY_FILE, JSON.stringify(entries, null, 2), 'utf8')
+  await prisma.$transaction([
+    prisma.bouquetHistoryEntry.deleteMany(),
+    ...entries.map((entry) =>
+      prisma.bouquetHistoryEntry.create({
+        data: {
+          id: entry.id,
+          userId: entry.userId,
+          orderGroupId: entry.orderGroupId,
+          name: entry.name,
+          createdAt: new Date(entry.createdAt),
+          input: entry.input,
+          subtotal: entry.subtotal,
+          total: entry.total,
+          qrDataUrl: entry.qrDataUrl,
+        },
+      }),
+    ),
+  ])
 }
 
 export const loadMiscHistory = async (): Promise<MiscHistoryEntry[]> => {
-  await ensureDataFile(MISC_HISTORY_FILE, '[]')
-  const raw = await readFile(MISC_HISTORY_FILE, 'utf8')
-  return JSON.parse(raw) as MiscHistoryEntry[]
+  const history = await prisma.miscHistoryEntry.findMany({
+    orderBy: { createdAt: 'desc' },
+  })
+
+  return history.map(toMiscHistoryEntry)
 }
 
 export const saveMiscHistory = async (entries: MiscHistoryEntry[]): Promise<void> => {
-  await ensureDataFile(MISC_HISTORY_FILE, '[]')
-  await writeFile(MISC_HISTORY_FILE, JSON.stringify(entries, null, 2), 'utf8')
+  await prisma.$transaction([
+    prisma.miscHistoryEntry.deleteMany(),
+    ...entries.map((entry) =>
+      prisma.miscHistoryEntry.create({
+        data: {
+          id: entry.id,
+          userId: entry.userId,
+          orderGroupId: entry.orderGroupId,
+          name: entry.name,
+          createdAt: new Date(entry.createdAt),
+          lines: entry.lines,
+          subtotal: entry.subtotal,
+          total: entry.total,
+          breakdown: entry.breakdown,
+        },
+      }),
+    ),
+  ])
 }
 
-/** Токены сессий: после перезапуска процесса Map в памяти пустая, без файла клиент с старой кукой получает 401. */
 export const loadSessionTokens = async (): Promise<Map<string, string>> => {
-  await ensureDataFile(SESSIONS_FILE, '{}')
-  const raw = await readFile(SESSIONS_FILE, 'utf8')
-  try {
-    const obj = JSON.parse(raw) as Record<string, string>
-    return new Map(Object.entries(obj))
-  } catch {
-    return new Map()
-  }
+  const sessions = await prisma.session.findMany()
+  return new Map(sessions.map((session) => [session.token, session.userId]))
 }
 
 export const saveSessionTokens = async (tokens: Map<string, string>): Promise<void> => {
-  await ensureDataFile(SESSIONS_FILE, '{}')
-  await writeFile(SESSIONS_FILE, JSON.stringify(Object.fromEntries(tokens), null, 2), 'utf8')
+  const entries = Array.from(tokens.entries())
+  if (entries.length === 0) {
+    await prisma.session.deleteMany()
+    return
+  }
+
+  await prisma.$transaction([
+    prisma.session.deleteMany({
+      where: {
+        token: {
+          notIn: entries.map(([token]) => token),
+        },
+      },
+    }),
+    ...entries.map(([token, userId]) =>
+      prisma.session.upsert({
+        where: { token },
+        update: { userId },
+        create: { token, userId },
+      }),
+    ),
+  ])
 }
